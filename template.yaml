@@ -62,6 +62,95 @@ Resources:
         Project: Workshops
         Env: !Ref Stage
 
+  WorkshopsApiFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: backend/
+      Handler: app.lambda_handler
+      Runtime: python3.12
+      Timeout: 15
+      MemorySize: 128
+      Environment:
+        Variables:
+          TABLE_NAME: !Ref WorkshopsTable
+          EVENT_BUS_NAME: !Ref WorkshopsEventBus
+      Policies:
+        - Version: '2012-10-17'
+          Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:GetItem
+                - dynamodb:PutItem
+                - dynamodb:UpdateItem
+                - dynamodb:TransactWriteItems
+              Resource: !GetAtt WorkshopsTable.Arn
+            - Effect: Allow
+              Action:
+                - dynamodb:Query
+              Resource:
+                - !GetAtt WorkshopsTable.Arn
+                - !Sub '${WorkshopsTable.Arn}/index/GSI1'
+            - Effect: Allow
+              Action:
+                - events:PutEvents
+              Resource: !GetAtt WorkshopsEventBus.Arn
+      Events:
+        HealthCheck:
+          Type: Api
+          Properties:
+            RestApiId: !Ref WorkshopsApi
+            Path: /api/healthz
+            Method: GET
+            Auth:
+              Authorizer: NONE
+        ListWorkshops:
+          Type: Api
+          Properties:
+            RestApiId: !Ref WorkshopsApi
+            Path: /api/workshops
+            Method: GET
+            Auth:
+              Authorizer: NONE
+        GetWorkshop:
+          Type: Api
+          Properties:
+            RestApiId: !Ref WorkshopsApi
+            Path: /api/workshops/{id}
+            Method: GET
+            Auth:
+              Authorizer: NONE
+        CreateWorkshop:
+          Type: Api
+          Properties:
+            RestApiId: !Ref WorkshopsApi
+            Path: /api/workshops
+            Method: POST
+            Auth:
+              Authorizer: WorkshopsCognitoAuthorizer
+        UpdateWorkshop:
+          Type: Api
+          Properties:
+            RestApiId: !Ref WorkshopsApi
+            Path: /api/workshops/{id}
+            Method: PUT
+            Auth:
+              Authorizer: WorkshopsCognitoAuthorizer
+        CancelWorkshop:
+          Type: Api
+          Properties:
+            RestApiId: !Ref WorkshopsApi
+            Path: /api/workshops/{id}
+            Method: DELETE
+            Auth:
+              Authorizer: WorkshopsCognitoAuthorizer
+        RegisterForWorkshop:
+          Type: Api
+          Properties:
+            RestApiId: !Ref WorkshopsApi
+            Path: /api/workshops/{id}/register
+            Method: POST
+            Auth:
+              Authorizer: WorkshopsCognitoAuthorizer
   WorkshopsFrontendBucket:
     Type: AWS::S3::Bucket
     Properties:
@@ -224,7 +313,38 @@ Resources:
           Value: Workshops
         - Key: Env
           Value: !Ref Stage
-
+  WorkshopsNotificationFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: backend/
+      Handler: notify.lambda_handler
+      Runtime: python3.12
+      Timeout: 15
+      MemorySize: 128
+      Environment:
+        Variables:
+          TOPIC_ARN: !Ref WorkshopsNotificationTopic
+      Policies:
+        - Version: '2012-10-17'
+          Statement:
+            - Effect: Allow
+              Action:
+                - sns:Publish
+              Resource: !Ref WorkshopsNotificationTopic
+      Events:
+        StudentRegistered:
+          Type: EventBridgeRule
+          Properties:
+            EventBusName: !Ref WorkshopsEventBus
+            Pattern:
+              detail-type:
+                - STUDENT_REGISTERED
+            RetryPolicy:
+              MaximumRetryAttempts: 3
+              MaximumEventAgeInSeconds: 3600
+      Tags:
+        Project: Workshops
+        Env: !Ref Stage
   WorkshopsUserPool:
     Type: AWS::Cognito::UserPool
     Properties:
@@ -243,7 +363,33 @@ Resources:
       GroupName: admin
       Description: Administradores de la aplicación de talleres
       UserPoolId: !Ref WorkshopsUserPool
+  WorkshopsUserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      ClientName: !Sub '${AWS::StackName}-web'
+      UserPoolId: !Ref WorkshopsUserPool
+      GenerateSecret: false
+      PreventUserExistenceErrors: ENABLED
+      EnableTokenRevocation: true
+      AllowedOAuthFlowsUserPoolClient: true
+      AllowedOAuthFlows:
+        - code
+      AllowedOAuthScopes:
+        - openid
+        - email
+        - profile
+      SupportedIdentityProviders:
+        - COGNITO
+      CallbackURLs:
+        - !Sub 'https://${WorkshopsDistribution.DomainName}/callback.html'
+      LogoutURLs:
+        - !Sub 'https://${WorkshopsDistribution.DomainName}/'
 
+  WorkshopsUserPoolDomain:
+    Type: AWS::Cognito::UserPoolDomain
+    Properties:
+      Domain: !Sub 'workshops-${AWS::AccountId}'
+      UserPoolId: !Ref WorkshopsUserPool
 Outputs:
   WorkshopsTableName:
     Description: Nombre de la tabla DynamoDB
@@ -261,6 +407,14 @@ Outputs:
     Description: ID del grupo de usuarios Cognito
     Value: !Ref WorkshopsUserPool
   
+  WorkshopsUserPoolClientId:
+    Description: ID del cliente público de Cognito para el frontend
+    Value: !Ref WorkshopsUserPoolClient
+
+  WorkshopsCognitoDomain:
+    Description: Dominio de inicio de sesión de Cognito
+    Value: !Sub 'https://${WorkshopsUserPoolDomain}.auth.${AWS::Region}.amazoncognito.com'
+ 
   WorkshopsFrontendURL:
     Description: URL pública de la aplicación web
     Value: !Sub 'https://${WorkshopsDistribution.DomainName}'
