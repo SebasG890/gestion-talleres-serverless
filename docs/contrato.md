@@ -44,3 +44,58 @@ Los campos que el cliente envía al crear un taller son:
   "endAt": "2027-01-20T17:00:00Z",
   "capacity": 25
 }
+
+```
+
+## 4. Modelo de datos en DynamoDB
+
+La tabla se llama `workshops` y utiliza una clave compuesta:
+
+- Taller: `PK=WORKSHOP#<id>` y `SK=META`.
+- Inscripción: `PK=WORKSHOP#<id>` y `SK=REG#USER#<sub-de-cognito>`.
+- El índice `GSI1` usa `GSI1PK=WORKSHOP#ALL` y `GSI1SK=<startAt>` para listar talleres por fecha.
+
+El registro de un taller contiene `id`, `name`, `description`, `category`, `location`, `startAt`, `endAt`, `status`, `capacity`, `registeredCount`, `createdAt` y `updatedAt`.
+
+El registro de una inscripción contiene `userId` —el `sub` de Cognito— y `registeredAt`. No se elimina físicamente un taller: al cancelarlo, su estado cambia a `cancelled`.
+
+## 5. Autenticación y permisos
+
+- `GET /api/healthz`, `GET /api/workshops` y `GET /api/workshops/{id}` son públicos.
+- `POST /api/workshops`, `PUT /api/workshops/{id}` y `DELETE /api/workshops/{id}` requieren un usuario autenticado del grupo Cognito `admin`.
+- `POST /api/workshops/{id}/register` requiere un usuario autenticado.
+- La API obtiene la identidad del usuario desde los claims validados por Cognito. No confía en un `userId` o rol enviado en el cuerpo de la solicitud.
+
+## 6. Formato de errores
+
+Los errores usan el encabezado `Content-Type: application/problem+json` y este formato:
+
+```json
+{
+  "type": "about:blank",
+  "title": "Descripción breve",
+  "status": 400,
+  "detail": "Explicación del problema"
+}
+```
+
+Códigos principales: `400` solicitud inválida, `401` falta autenticación, `403` permisos insuficientes, `404` recurso inexistente, `409` conflicto —por ejemplo, inscripción repetida o taller lleno— y `500` error inesperado.
+
+## 7. Eventos
+
+EventBridge usa estos tipos de evento:
+
+- `WORKSHOP_CREATED`, emitido al crear un taller. Incluye `workshopId` y `startAt`.
+- `STUDENT_REGISTERED`, emitido al confirmar una inscripción. Incluye `workshopId`, `studentId` —el `sub` de Cognito— y `registeredAt`.
+
+Las notificaciones de demostración se envían mediante SNS. No se deben incluir tokens, contraseñas ni datos personales innecesarios en los eventos o logs.
+
+## 8. Variables de entorno de Lambda
+
+Los handlers reciben estos nombres cuando los necesiten:
+
+- `TABLE_NAME`: nombre de la tabla DynamoDB.
+- `EVENT_BUS_NAME`: nombre del bus de EventBridge.
+- `TOPIC_ARN`: ARN del tema SNS.
+
+Las credenciales de AWS las proporciona el rol de ejecución de Lambda. No se guardan claves de AWS en el código ni en GitHub.
