@@ -1,4 +1,4 @@
-name: Validate SAM template
+name: Validate and build SAM application
 
 on:
   push:
@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   validate:
-    name: Validate infrastructure template
+    name: Validate application
     runs-on: ubuntu-latest
 
     steps:
@@ -29,3 +29,10 @@ jobs:
 
       - name: Validate SAM template
         run: sam validate --lint --region us-east-1
+
+      - name: Validate Postman collection JSON
+        run: python -m json.tool postman/gestion-talleres.postman_collection.json > /dev/null
+
+      - name: Build SAM application when handlers are present
+        if: ${{ hashFiles('backend/app.py') != '' && hashFiles('backend/notify.py') != '' }}
+        run: sam build
