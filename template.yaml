@@ -46,7 +46,7 @@ Resources:
           Value: Workshops
         - Key: Env
           Value: !Ref Stage
-  
+
   WorkshopsApi:
     Type: AWS::Serverless::Api
     Properties:
@@ -437,7 +437,7 @@ Resources:
           Value: !Ref Stage
 
 Outputs:
- 
+
   WorkshopsTableName:
     Description: Nombre de la tabla DynamoDB
     Value: !Ref WorkshopsTable
@@ -453,7 +453,7 @@ Outputs:
   WorkshopsUserPoolId:
     Description: ID del grupo de usuarios Cognito
     Value: !Ref WorkshopsUserPool
-  
+
   WorkshopsUserPoolClientId:
     Description: ID del cliente público de Cognito para el frontend
     Value: !Ref WorkshopsUserPoolClient
@@ -461,7 +461,7 @@ Outputs:
   WorkshopsCognitoDomain:
     Description: Dominio de inicio de sesión de Cognito
     Value: !Sub 'https://${WorkshopsUserPoolDomain}.auth.${AWS::Region}.amazoncognito.com'
- 
+
   WorkshopsFrontendURL:
     Description: URL pública de la aplicación web
     Value: !Sub 'https://${WorkshopsDistribution.DomainName}'
