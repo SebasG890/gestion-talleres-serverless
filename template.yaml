@@ -65,6 +65,7 @@ Resources:
   WorkshopsApiFunction:
     Type: AWS::Serverless::Function
     Properties:
+      FunctionName: !Sub '${AWS::StackName}-api'
       CodeUri: backend/
       Handler: app.lambda_handler
       Runtime: python3.12
@@ -316,6 +317,7 @@ Resources:
   WorkshopsNotificationFunction:
     Type: AWS::Serverless::Function
     Properties:
+      FunctionName: !Sub '${AWS::StackName}-notify'
       CodeUri: backend/
       Handler: notify.lambda_handler
       Runtime: python3.12
