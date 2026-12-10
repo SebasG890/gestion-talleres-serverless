@@ -1,0 +1,130 @@
+{
+  "info": {
+    "name": "Gestión de talleres",
+    "description": "Solicitudes de prueba basadas en docs/contrato.md. Configura las variables baseUrl, cognitoJwt y workshopId antes de usar las rutas protegidas.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "item": [
+    {
+      "name": "Health check",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{baseUrl}}/api/healthz"
+      }
+    },
+    {
+      "name": "Listar talleres",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{baseUrl}}/api/workshops?limit={{limit}}"
+      }
+    },
+    {
+      "name": "Consultar taller",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{baseUrl}}/api/workshops/{{workshopId}}"
+      }
+    },
+    {
+      "name": "Crear taller (admin)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{cognitoJwt}}"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"name\": \"Introducción a AWS\",\n  \"description\": \"Práctica guiada\",\n  \"category\": \"Tecnología\",\n  \"location\": \"Aula 3\",\n  \"startAt\": \"2027-01-20T15:00:00Z\",\n  \"endAt\": \"2027-01-20T17:00:00Z\",\n  \"capacity\": 25\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": "{{baseUrl}}/api/workshops"
+      }
+    },
+    {
+      "name": "Actualizar taller (admin)",
+      "request": {
+        "method": "PUT",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{cognitoJwt}}"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"name\": \"Introducción a AWS - actualizado\",\n  \"description\": \"Práctica guiada\",\n  \"category\": \"Tecnología\",\n  \"location\": \"Aula 3\",\n  \"startAt\": \"2027-01-20T15:00:00Z\",\n  \"endAt\": \"2027-01-20T17:00:00Z\",\n  \"capacity\": 25\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": "{{baseUrl}}/api/workshops/{{workshopId}}"
+      }
+    },
+    {
+      "name": "Cancelar taller (admin)",
+      "request": {
+        "method": "DELETE",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{cognitoJwt}}"
+          }
+        ],
+        "url": "{{baseUrl}}/api/workshops/{{workshopId}}"
+      }
+    },
+    {
+      "name": "Inscribirse en taller",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{cognitoJwt}}"
+          }
+        ],
+        "description": "Requiere un usuario autenticado. La API obtiene la identidad desde Cognito; no envíes userId en el cuerpo.",
+        "url": "{{baseUrl}}/api/workshops/{{workshopId}}/register"
+      }
+    }
+  ],
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "https://TU_DOMINIO_CLOUDFRONT"
+    },
+    {
+      "key": "cognitoJwt",
+      "value": ""
+    },
+    {
+      "key": "workshopId",
+      "value": "REEMPLAZA_POR_ID_DEL_TALLER"
+    },
+    {
+      "key": "limit",
+      "value": "10"
+    }
+  ]
+}
