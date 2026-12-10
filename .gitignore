@@ -1,0 +1,25 @@
+# SAM y AWS
+.aws-sam/
+sam-output/
+.aws/
+
+# Secretos y configuración local
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# Frontend
+node_modules/
+dist/
+coverage/
+
+# Sistema operativo y editor
+.DS_Store
+.vscode/
