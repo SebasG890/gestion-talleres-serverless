@@ -1,0 +1,270 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Infraestructura serverless para la aplicación de talleres
+
+Parameters:
+  Stage:
+    Type: String
+    Default: dev
+    AllowedValues:
+      - dev
+      - prod
+
+Resources:
+  WorkshopsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub '${AWS::StackName}-workshops'
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: PK
+          AttributeType: S
+        - AttributeName: SK
+          AttributeType: S
+        - AttributeName: GSI1PK
+          AttributeType: S
+        - AttributeName: GSI1SK
+          AttributeType: S
+      KeySchema:
+        - AttributeName: PK
+          KeyType: HASH
+        - AttributeName: SK
+          KeyType: RANGE
+      GlobalSecondaryIndexes:
+        - IndexName: GSI1
+          KeySchema:
+            - AttributeName: GSI1PK
+              KeyType: HASH
+            - AttributeName: GSI1SK
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+      SSESpecification:
+        SSEEnabled: true
+      Tags:
+        - Key: Project
+          Value: Workshops
+        - Key: Env
+          Value: !Ref Stage
+  
+  WorkshopsApi:
+    Type: AWS::Serverless::Api
+    Properties:
+      Name: !Sub '${AWS::StackName}-api'
+      StageName: !Ref Stage
+      EndpointConfiguration:
+        Type: REGIONAL
+      Auth:
+        Authorizers:
+          WorkshopsCognitoAuthorizer:
+            UserPoolArn: !GetAtt WorkshopsUserPool.Arn
+      Tags:
+        Project: Workshops
+        Env: !Ref Stage
+
+  WorkshopsFrontendBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      Tags:
+        - Key: Project
+          Value: Workshops
+        - Key: Env
+          Value: !Ref Stage
+  WorkshopsOriginAccessControl:
+    Type: AWS::CloudFront::OriginAccessControl
+    Properties:
+      OriginAccessControlConfig:
+        Name: !Sub '${AWS::StackName}-frontend-oac'
+        Description: Acceso de CloudFront al bucket privado de la web
+        OriginAccessControlOriginType: s3
+        SigningBehavior: always
+        SigningProtocol: sigv4
+
+  WorkshopsWebACL:
+    Type: AWS::WAFv2::WebACL
+    Properties:
+      Name: !Sub '${AWS::StackName}-web-acl'
+      Scope: CLOUDFRONT
+      DefaultAction:
+        Allow: {}
+      VisibilityConfig:
+        CloudWatchMetricsEnabled: true
+        MetricName: WorkshopsWebACL
+        SampledRequestsEnabled: true
+      Rules:
+        - Name: RateLimitPerIP
+          Priority: 0
+          Action:
+            Block: {}
+          Statement:
+            RateBasedStatement:
+              Limit: 1000
+              AggregateKeyType: IP
+          VisibilityConfig:
+            CloudWatchMetricsEnabled: true
+            MetricName: WorkshopsRateLimit
+            SampledRequestsEnabled: true
+        - Name: AWSManagedCommonRules
+          Priority: 1
+          OverrideAction:
+            None: {}
+          Statement:
+            ManagedRuleGroupStatement:
+              VendorName: AWS
+              Name: AWSManagedRulesCommonRuleSet
+          VisibilityConfig:
+            CloudWatchMetricsEnabled: true
+            MetricName: WorkshopsCommonRules
+            SampledRequestsEnabled: true
+      Tags:
+        - Key: Project
+          Value: Workshops
+        - Key: Env
+          Value: !Ref Stage
+
+  WorkshopsDistribution:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Enabled: true
+        Comment: !Sub '${AWS::StackName} frontend'
+        DefaultRootObject: index.html
+        PriceClass: PriceClass_100
+        HttpVersion: http2
+        Origins:
+          - Id: WorkshopsS3Origin
+            DomainName: !GetAtt WorkshopsFrontendBucket.RegionalDomainName
+            OriginAccessControlId: !Ref WorkshopsOriginAccessControl
+            S3OriginConfig:
+              OriginAccessIdentity: ''
+          - Id: WorkshopsApiOrigin
+            DomainName: !Sub '${WorkshopsApi}.execute-api.${AWS::Region}.amazonaws.com'
+            OriginPath: !Sub '/${Stage}'
+            CustomOriginConfig:
+              OriginProtocolPolicy: https-only
+              OriginSSLProtocols:
+                - TLSv1.2
+        DefaultCacheBehavior:
+          TargetOriginId: WorkshopsS3Origin
+          ViewerProtocolPolicy: redirect-to-https
+          AllowedMethods:
+            - GET
+            - HEAD
+            - OPTIONS
+          CachedMethods:
+            - GET
+            - HEAD
+          Compress: true
+          CachePolicyId: 658327ea-f89d-4fab-a63d-7e88639e58f6
+        CacheBehaviors:
+          - PathPattern: /api/*
+            TargetOriginId: WorkshopsApiOrigin
+            ViewerProtocolPolicy: redirect-to-https
+            AllowedMethods:
+              - GET
+              - HEAD
+              - OPTIONS
+              - PUT
+              - POST
+              - PATCH
+              - DELETE
+            CachedMethods:
+              - GET
+              - HEAD
+            Compress: true
+            CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad
+            OriginRequestPolicyId: b689b0a8-53d0-40ab-baf2-68738e2966ac
+        ViewerCertificate:
+          CloudFrontDefaultCertificate: true
+        WebACLId: !GetAtt WorkshopsWebACL.Arn
+      Tags:
+        - Key: Project
+          Value: Workshops
+        - Key: Env
+          Value: !Ref Stage
+
+  WorkshopsFrontendBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref WorkshopsFrontendBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: AllowCloudFrontReadOnly
+            Effect: Allow
+            Principal:
+              Service: cloudfront.amazonaws.com
+            Action: s3:GetObject
+            Resource: !Sub '${WorkshopsFrontendBucket.Arn}/*'
+            Condition:
+              StringEquals:
+                AWS:SourceArn: !Sub 'arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/${WorkshopsDistribution}'
+
+  WorkshopsEventBus:
+    Type: AWS::Events::EventBus
+    Properties:
+      Name: !Sub '${AWS::StackName}-events'
+      Tags:
+        - Key: Project
+          Value: Workshops
+        - Key: Env
+          Value: !Ref Stage
+
+  WorkshopsNotificationTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub '${AWS::StackName}-notifications'
+      Tags:
+        - Key: Project
+          Value: Workshops
+        - Key: Env
+          Value: !Ref Stage
+
+  WorkshopsUserPool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UserPoolName: !Sub '${AWS::StackName}-users'
+      UsernameAttributes:
+        - email
+      AutoVerifiedAttributes:
+        - email
+      UserPoolTags:
+        Project: Workshops
+        Env: !Ref Stage
+
+  WorkshopsAdminGroup:
+    Type: AWS::Cognito::UserPoolGroup
+    Properties:
+      GroupName: admin
+      Description: Administradores de la aplicación de talleres
+      UserPoolId: !Ref WorkshopsUserPool
+
+Outputs:
+  WorkshopsTableName:
+    Description: Nombre de la tabla DynamoDB
+    Value: !Ref WorkshopsTable
+
+  WorkshopsEventBusName:
+    Description: Nombre del bus EventBridge
+    Value: !Ref WorkshopsEventBus
+
+  WorkshopsTopicArn:
+    Description: ARN del tema SNS
+    Value: !Ref WorkshopsNotificationTopic
+
+  WorkshopsUserPoolId:
+    Description: ID del grupo de usuarios Cognito
+    Value: !Ref WorkshopsUserPool
+  
+  WorkshopsFrontendURL:
+    Description: URL pública de la aplicación web
+    Value: !Sub 'https://${WorkshopsDistribution.DomainName}'
+
+  WorkshopsFrontendBucketName:
+    Description: Bucket privado donde se publicará la web
+    Value: !Ref WorkshopsFrontendBucket
