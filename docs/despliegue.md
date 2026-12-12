@@ -1,103 +1,66 @@
 # Construcción y despliegue
 
-## Estado actual
+## Alcance de esta entrega
 
-En la rama local `feature/review-claude-delivery`, las 11 pruebas pasan con Python 3.12, `sam validate --lint --region us-east-1` valida la plantilla y `sam build --region us-east-1` construye las tres funciones.
+La aplicación se despliega en AWS en un único entorno: `dev`, con la pila `workshops-dev` en `us-east-1`. Se eligió este alcance para mantener bajos los costos. No se crea un entorno `prod` ni se configura AWS CodeDeploy o despliegue Blue/Green, de acuerdo con el alcance acordado para el proyecto.
 
-Esta rama todavía no se ha subido ni desplegado en AWS. Revisa e integra las partes de los compañeros antes del despliegue.
+La infraestructura está definida en `template.yaml` con AWS SAM. El frontend estático se almacena en un bucket privado de S3 y se publica mediante CloudFront. La API se expone a través de API Gateway y CloudFront en la ruta `/api/*`.
 
-El workflow de GitHub Actions valida la plantilla y construye el proyecto cuando encuentra los handlers. No despliega recursos en AWS.
+## Validación y pipeline
 
-## Requisitos antes del despliegue
+El workflow `.github/workflows/validate-sam.yml` usa GitHub Actions:
 
-- Estar en la raíz del repositorio, donde están `template.yaml` y `samconfig.toml`, si ya existe.
-- Tener los handlers indicados en `template.yaml`: `backend/app.py`, `backend/notify.py` y `backend/reminder.py`.
-- Tener los archivos del frontend dentro de `frontend/`, incluido `index.html` y el callback de Cognito.
-- Tener una dirección de remitente verificada en SES para proporcionar el parámetro `SenderEmail`.
-- Haber revisado que el código respete `docs/contrato.md`.
-- Usar la región `us-east-1` y el nombre de pila `workshops-dev`.
-- Confirmar que las credenciales CLI apuntan a la cuenta AWS correcta y no guardar credenciales en Git.
+- En pushes a ramas de trabajo y en pull requests dirigidos a `dev`, ejecuta las pruebas del backend, valida la plantilla con `sam validate --lint` y construye el proyecto con `sam build`.
+- Cuando esos pasos pasan y el cambio llega a `dev`, el trabajo `Deploy dev` se ejecuta automáticamente. Obtiene credenciales temporales de AWS mediante GitHub OIDC, despliega o actualiza la pila `workshops-dev` y sincroniza el contenido de `frontend/` con el bucket de S3 creado por la pila.
 
-## 1. Confirmar la identidad de AWS
+El workflow usa estas configuraciones de GitHub Actions: las variables `AWS_DEPLOY_ROLE_ARN`, `CFN_EXECUTION_ROLE_ARN` y `SAM_ARTIFACTS_BUCKET`, y el secreto `SENDER_EMAIL`. Los valores no se guardan en el repositorio. El repositorio no contiene credenciales de AWS.
 
-Antes de un despliegue, comprueba el perfil configurado:
+El primer despliegue de la infraestructura se hizo de forma guiada con SAM. Para los cambios posteriores, el flujo normal es abrir un pull request hacia `dev`, esperar que pase la validación y fusionarlo. El push resultante a `dev` activa el despliegue automático. La ejecución de GitHub Actions permite revisar los resultados de `Validate application` y `Deploy dev`.
 
-`aws sts get-caller-identity --profile talleres`
+## Comandos locales de validación
 
-Confirma que el resultado corresponda a la cuenta del proyecto `485237569034`. Si muestra otra cuenta, detente y corrige el perfil antes de continuar.
+Desde la raíz del repositorio se puede validar y construir antes de abrir un pull request:
 
-## 2. Validar la plantilla
+```bash
+sam validate --lint --region us-east-1
+sam build --region us-east-1
+```
 
-Desde la raíz del repositorio, ejecuta:
+Las pruebas unitarias del backend se ejecutan con Python 3.12 y las dependencias de prueba instaladas:
 
-`sam validate --lint --region us-east-1`
+```bash
+python -m pytest -q tests
+```
 
-La salida esperada indica que `template.yaml` es una plantilla SAM válida.
+La última verificación local registrada obtuvo 11 pruebas aprobadas, una plantilla SAM válida y una compilación SAM exitosa.
 
-## 3. Construir el proyecto
+## Smoke test después del despliegue
 
-Cuando los archivos de las funciones ya existan, ejecuta:
+Después de un despliegue exitoso, se comprobó manualmente el endpoint de salud a través de CloudFront:
 
-`sam build`
+```bash
+curl -i https://d1jzo228c9aawg.cloudfront.net/api/healthz
+```
 
-SAM prepara los artefactos de las funciones en `.aws-sam/build/`. Si el comando falla porque no encuentra un handler o una dependencia, no despliegues: corrige primero la ruta indicada en `template.yaml` o integra el archivo faltante.
+La respuesta comprobada fue `HTTP 200` con el contenido `{"status": "ok"}`. Esta comprobación se ejecutó manualmente después del despliegue; el workflow no ejecuta este `curl` como paso automatizado.
 
-## 4. Primer despliegue de desarrollo
+## Revisar resultados del despliegue
 
-Este paso crea o actualiza recursos reales en AWS. Confirma primero que la plantilla y el código estén completos y que el costo esperado esté revisado.
+En GitHub, abre la pestaña **Actions** del repositorio y selecciona la ejecución que se activó al fusionar el pull request en `dev`. Confirma que tanto `Validate application` como `Deploy dev` aparezcan exitosos.
 
-Ejecuta:
+La URL pública actual de CloudFront es:
 
-`sam deploy --guided --profile talleres --region us-east-1`
+`https://d1jzo228c9aawg.cloudfront.net`
 
-Cuando SAM pregunte:
+Los outputs de CloudFormation también se pueden consultar desde la consola de AWS en `us-east-1`, dentro de la pila `workshops-dev`.
 
-- **Stack Name**: escribe `workshops-dev`.
-- **AWS Region**: escribe `us-east-1`.
-- **SenderEmail**: escribe la dirección de remitente verificada en SES.
-- **Confirm changes before deploy**: responde `Y`.
-- **Allow SAM CLI IAM role creation**: responde `Y` si la cuenta autoriza la creación de los roles de ejecución de Lambda.
-- **Disable rollback**: responde `N`.
-- **Save arguments to configuration file**: responde `Y`.
+## Costos y recursos de CI/CD
 
-Revisa el resumen antes de confirmar el despliegue. Si aparece una cuenta, región, pila o recurso que no reconoces, cancela el proceso.
+El proyecto mantiene únicamente la pila `workshops-dev`; no despliega una pila `prod`. Tampoco configura CodeDeploy, aliases de Lambda para Blue/Green ni canary. Estas decisiones mantienen el alcance y el costo de la demostración reducidos.
 
-La primera ejecución guiada guarda la configuración en `samconfig.toml`. Revisa ese archivo antes de subirlo a Git; nunca debe contener claves secretas.
-
-## 5. Despliegues posteriores
-
-Después de cambiar código o infraestructura:
-
-1. Ejecuta `sam validate --lint --region us-east-1`.
-2. Ejecuta `sam build`.
-3. Revisa los cambios de la plantilla.
-4. Ejecuta `sam deploy --profile talleres --region us-east-1`.
-
-SAM usa los artefactos del último `sam build`; repite la construcción después de cambiar el código.
-
-## 6. Consultar los outputs de CloudFormation
-
-Después de que CloudFormation indique que la pila terminó correctamente, consulta los outputs:
-
-`aws cloudformation describe-stacks --stack-name workshops-dev --query "Stacks[0].Outputs" --output table --region us-east-1 --profile talleres`
-
-Anota la URL de CloudFront y el nombre del bucket del frontend. No publiques ARNs ni identificadores que no sean necesarios para la demostración.
-
-## 7. Publicar el frontend estático
-
-Cuando el frontend esté listo y la pila exista, reemplaza `NOMBRE_DEL_BUCKET` por el valor de `WorkshopsFrontendBucketName` y ejecuta:
-
-`aws s3 sync frontend/ s3://NOMBRE_DEL_BUCKET --region us-east-1 --profile talleres`
-
-Luego abre la URL de CloudFront obtenida en los outputs y revisa que cargue la página.
-
-## 8. CI/CD de GitHub
-
-`.github/workflows/validate-sam.yml` ejecuta la validación de plantilla en GitHub Actions. Ese workflow no ejecuta `sam build` ni `sam deploy`.
-
-El despliegue automatizado con GitHub Actions requiere configurar un rol de IAM con OpenID Connect, limitarlo al repositorio y a la rama permitida, y agregar el ARN del rol como configuración protegida. No se deben guardar claves de AWS en GitHub Secrets. La configuración del rol OIDC para despliegue automático queda pendiente.
+El pipeline usa GitHub OIDC, un rol de despliegue y un bucket de artefactos de SAM. Estos recursos de CI/CD son independientes de la pila de la aplicación y deben revisarse también al limpiar los recursos de AWS después de la presentación.
 
 ## Referencias oficiales
 
-- Introducción al despliegue con AWS SAM: https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/using-sam-cli-deploy.html
-- Construcción de aplicaciones con AWS SAM: https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/using-sam-cli-build.html
+- [Despliegue con AWS SAM](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/using-sam-cli-deploy.html)
+- [Construcción con AWS SAM](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/using-sam-cli-build.html)
