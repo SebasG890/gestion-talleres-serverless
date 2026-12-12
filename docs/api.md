@@ -12,9 +12,9 @@ Reemplaza `<dominio-cloudfront>` por el dominio que aparezca en el output `Works
 
 ## Autenticación
 
-Las rutas protegidas reciben un token JWT válido de Cognito en el encabezado:
+Las rutas protegidas reciben el ID token JWT de Cognito en el encabezado:
 
-`Authorization: Bearer <token>`
+`Authorization: Bearer <id_token>`
 
 Las rutas de administración requieren que el usuario autenticado pertenezca al grupo Cognito `admin`. La identidad del estudiante que se inscribe se obtiene del token; el cliente no debe enviar un `userId` para elegir otra identidad.
 
@@ -214,7 +214,7 @@ components:
       type: http
       scheme: bearer
       bearerFormat: JWT
-      description: Token JWT emitido por Cognito.
+      description: ID token JWT emitido por Cognito.
 
   schemas:
     WorkshopInput:
@@ -358,7 +358,7 @@ curl "https://TU_DOMINIO_CLOUDFRONT/api/workshops?limit=10"
 
 ### Crear un taller
 
-Requiere un JWT de Cognito perteneciente a un usuario del grupo `admin`.
+Requiere un ID token JWT de Cognito perteneciente a un usuario del grupo `admin`.
 
 ```bash
 curl -X POST "https://TU_DOMINIO_CLOUDFRONT/api/workshops" \

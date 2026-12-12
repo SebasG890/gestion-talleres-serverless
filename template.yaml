@@ -9,6 +9,10 @@ Parameters:
     AllowedValues:
       - dev
       - prod
+  SenderEmail:
+    Type: String
+    Description: Remitente verificado en SES para el recordatorio (p. ej. talleres@tu-dominio.edu)
+    AllowedPattern: '^[^@\s]+@[^@\s]+$'
 
 Resources:
   WorkshopsTable:
@@ -55,6 +59,7 @@ Resources:
       EndpointConfiguration:
         Type: REGIONAL
       Auth:
+        DefaultAuthorizer: WorkshopsCognitoAuthorizer
         Authorizers:
           WorkshopsCognitoAuthorizer:
             UserPoolArn: !GetAtt WorkshopsUserPool.Arn
@@ -75,9 +80,24 @@ Resources:
         Variables:
           TABLE_NAME: !Ref WorkshopsTable
           EVENT_BUS_NAME: !Ref WorkshopsEventBus
+          SCHEDULE_GROUP_NAME: !Ref WorkshopsReminderScheduleGroup
+          REMINDER_FUNCTION_ARN: !GetAtt WorkshopsReminderFunction.Arn
+          SCHEDULER_ROLE_ARN: !GetAtt WorkshopsReminderSchedulerRole.Arn
       Policies:
         - Version: '2012-10-17'
           Statement:
+            - Effect: Allow
+              Action:
+                - scheduler:CreateSchedule
+                - scheduler:UpdateSchedule
+                - scheduler:DeleteSchedule
+              Resource: !Sub 'arn:${AWS::Partition}:scheduler:${AWS::Region}:${AWS::AccountId}:schedule/${WorkshopsReminderScheduleGroup}/*'
+            - Effect: Allow
+              Action: iam:PassRole
+              Resource: !GetAtt WorkshopsReminderSchedulerRole.Arn
+              Condition:
+                StringEquals:
+                  iam:PassedToService: scheduler.amazonaws.com
             - Effect: Allow
               Action:
                 - dynamodb:GetItem
@@ -314,6 +334,14 @@ Resources:
           Value: Workshops
         - Key: Env
           Value: !Ref Stage
+
+  WorkshopsNotificationEmailSubscription:
+    Type: AWS::SNS::Subscription
+    Properties:
+      Protocol: email
+      TopicArn: !Ref WorkshopsNotificationTopic
+      Endpoint: !Ref SenderEmail
+
   WorkshopsNotificationFunction:
     Type: AWS::Serverless::Function
     Properties:
@@ -347,6 +375,86 @@ Resources:
       Tags:
         Project: Workshops
         Env: !Ref Stage
+  # --- Recordatorio por correo (Scheduler -> Lambda -> SES) ---
+  WorkshopsReminderScheduleGroup:
+    Type: AWS::Scheduler::ScheduleGroup
+    Properties:
+      Name: !Sub '${AWS::StackName}-reminders'
+
+  WorkshopsReminderSchedulerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: scheduler.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+      Policies:
+        - PolicyName: InvokeReminder
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !GetAtt WorkshopsReminderFunction.Arn
+      Tags:
+        - Key: Project
+          Value: Workshops
+        - Key: Env
+          Value: !Ref Stage
+
+  WorkshopsReminderFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub '${AWS::StackName}-reminder'
+      CodeUri: backend/
+      Handler: reminder.lambda_handler
+      Runtime: python3.12
+      Timeout: 60
+      MemorySize: 128
+      Environment:
+        Variables:
+          TABLE_NAME: !Ref WorkshopsTable
+          USER_POOL_ID: !Ref WorkshopsUserPool
+          SENDER_EMAIL: !Ref SenderEmail
+      Policies:
+        - Version: '2012-10-17'
+          Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:GetItem
+                - dynamodb:Query
+                - dynamodb:UpdateItem
+              Resource: !GetAtt WorkshopsTable.Arn
+            - Effect: Allow
+              Action: cognito-idp:ListUsers
+              Resource: !GetAtt WorkshopsUserPool.Arn
+            - Effect: Allow
+              Action: ses:SendEmail
+              Resource: !Sub 'arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:identity/*'
+              Condition:
+                StringEquals:
+                  ses:FromAddress: !Ref SenderEmail
+      Tags:
+        Project: Workshops
+        Env: !Ref Stage
+
+  WorkshopsReminderLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${AWS::StackName}-reminder'
+      RetentionInDays: 7
+      Tags:
+        - Key: Project
+          Value: Workshops
+        - Key: Env
+          Value: !Ref Stage
+
   WorkshopsUserPool:
     Type: AWS::Cognito::UserPool
     Properties:
@@ -465,6 +573,10 @@ Outputs:
   WorkshopsFrontendURL:
     Description: URL pública de la aplicación web
     Value: !Sub 'https://${WorkshopsDistribution.DomainName}'
+
+  WorkshopsReminderFunctionName:
+    Description: Lambda del recordatorio (para la prueba manual en dev)
+    Value: !Ref WorkshopsReminderFunction
 
   WorkshopsFrontendBucketName:
     Description: Bucket privado donde se publicará la web

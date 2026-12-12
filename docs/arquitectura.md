@@ -22,11 +22,12 @@ La primera versión se prepara para la demostración en la región `us-east-1`, 
 | CloudFront | Entrega el frontend y dirige las solicitudes `/api/*` a API Gateway. |
 | AWS WAF | Aplica reglas administradas comunes y un límite de solicitudes por IP. |
 | API Gateway | Publica las rutas y conecta las solicitudes con la Lambda de la API. |
-| AWS Lambda | Ejecuta la lógica de la API y el envío de notificaciones. |
+| AWS Lambda | Ejecuta la API, las notificaciones y el envío de recordatorios. |
 | Amazon Cognito | Administra usuarios y tokens; el grupo `admin` identifica a los administradores. |
 | Amazon DynamoDB | Guarda los talleres y las inscripciones. |
-| Amazon EventBridge | Recibe eventos de la aplicación y activa la Lambda de notificaciones. |
+| Amazon EventBridge | Recibe eventos de la aplicación y activa la Lambda de notificaciones. EventBridge Scheduler programa los recordatorios. |
 | Amazon SNS | Recibe las notificaciones publicadas por la Lambda. |
+| Amazon SES | Envía por correo los recordatorios a los estudiantes inscritos. |
 | Amazon CloudWatch | Guarda registros de las funciones y contiene una alarma para errores de la Lambda de API. |
 
 ## Recorrido de una solicitud
@@ -38,6 +39,7 @@ La primera versión se prepara para la demostración en la región `us-east-1`, 
 5. La Lambda consulta o actualiza DynamoDB según la operación solicitada.
 6. Para los eventos definidos en la aplicación, la Lambda publica un evento en EventBridge.
 7. EventBridge activa la Lambda de notificaciones, que publica el mensaje en SNS.
+8. EventBridge Scheduler activa la Lambda de recordatorios 24 horas antes del taller. Esta consulta las inscripciones en DynamoDB, obtiene el correo verificado de Cognito y envía el recordatorio mediante SES.
 
 ## Datos
 
@@ -63,4 +65,4 @@ Los nombres de claves y formatos de los registros se definen en [contrato.md](co
 
 CloudWatch conserva los registros de las funciones por siete días y tiene una alarma para detectar errores de la Lambda de API.
 
-La plantilla inicial no configura un dominio propio, un entorno `prod`, una cola DLQ, recordatorios programados ni despliegues blue/green. Hay que confirmar con la rúbrica si alguno de esos elementos es obligatorio antes de cerrar la entrega.
+Esta versión configura recordatorios programados con EventBridge Scheduler y envío mediante SES. No configura un dominio propio, un entorno `prod` ni despliegues blue/green. La cola DLQ de SQS se omitió porque el profesor confirmó que bastan los reintentos de EventBridge.

@@ -2,17 +2,18 @@
 
 ## Estado actual
 
-La plantilla SAM ya pasó `sam validate --lint --region us-east-1`.
+En la rama local `feature/review-claude-delivery`, las 11 pruebas pasan con Python 3.12, `sam validate --lint --region us-east-1` valida la plantilla y `sam build --region us-east-1` construye las tres funciones.
 
-Todavía faltan los archivos de código de las funciones Lambda. No ejecutes `sam build` ni `sam deploy` hasta que el código del backend y del frontend esté integrado y revisado.
+Esta rama todavía no se ha subido ni desplegado en AWS. Revisa e integra las partes de los compañeros antes del despliegue.
 
-El workflow de GitHub Actions actual solo valida la plantilla SAM; todavía no despliega recursos en AWS.
+El workflow de GitHub Actions valida la plantilla y construye el proyecto cuando encuentra los handlers. No despliega recursos en AWS.
 
 ## Requisitos antes del despliegue
 
 - Estar en la raíz del repositorio, donde están `template.yaml` y `samconfig.toml`, si ya existe.
-- Tener los handlers indicados en `template.yaml`: `backend/app.py` y `backend/notify.py`.
+- Tener los handlers indicados en `template.yaml`: `backend/app.py`, `backend/notify.py` y `backend/reminder.py`.
 - Tener los archivos del frontend dentro de `frontend/`, incluido `index.html` y el callback de Cognito.
+- Tener una dirección de remitente verificada en SES para proporcionar el parámetro `SenderEmail`.
 - Haber revisado que el código respete `docs/contrato.md`.
 - Usar la región `us-east-1` y el nombre de pila `workshops-dev`.
 - Confirmar que las credenciales CLI apuntan a la cuenta AWS correcta y no guardar credenciales en Git.
@@ -53,6 +54,7 @@ Cuando SAM pregunte:
 
 - **Stack Name**: escribe `workshops-dev`.
 - **AWS Region**: escribe `us-east-1`.
+- **SenderEmail**: escribe la dirección de remitente verificada en SES.
 - **Confirm changes before deploy**: responde `Y`.
 - **Allow SAM CLI IAM role creation**: responde `Y` si la cuenta autoriza la creación de los roles de ejecución de Lambda.
 - **Disable rollback**: responde `N`.
@@ -93,7 +95,7 @@ Luego abre la URL de CloudFront obtenida en los outputs y revisa que cargue la p
 
 `.github/workflows/validate-sam.yml` ejecuta la validación de plantilla en GitHub Actions. Ese workflow no ejecuta `sam build` ni `sam deploy`.
 
-El despliegue automatizado con GitHub Actions requiere configurar un rol de IAM con OpenID Connect, limitarlo al repositorio y a la rama permitida, y agregar el ARN del rol como configuración protegida. No se deben guardar claves de AWS en GitHub Secrets. Esa configuración se añadirá y probará después de integrar el código.
+El despliegue automatizado con GitHub Actions requiere configurar un rol de IAM con OpenID Connect, limitarlo al repositorio y a la rama permitida, y agregar el ARN del rol como configuración protegida. No se deben guardar claves de AWS en GitHub Secrets. La configuración del rol OIDC para despliegue automático queda pendiente.
 
 ## Referencias oficiales
 

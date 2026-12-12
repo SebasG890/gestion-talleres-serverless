@@ -44,7 +44,7 @@ AWS también ofrece un plan de precio fijo de CloudFront Free que incluye WAF y 
 | DynamoDB | Lecturas, escrituras, almacenamiento e índices secundarios. | `PAY_PER_REQUEST`; datos de prueba pequeños. |
 | S3 | Almacenamiento y solicitudes al bucket. | Frontend estático pequeño y bucket privado. |
 | Cognito | Usuarios activos mensuales y funciones de autenticación utilizadas. | Pocos usuarios de prueba. |
-| EventBridge y SNS | Eventos publicados y notificaciones entregadas. | Emitir solo eventos necesarios para la demostración. |
+| EventBridge, Scheduler, SNS y SES | Eventos, programaciones de recordatorios y correos enviados. | Crear solo las programaciones necesarias para la demostración y enviar pocos recordatorios de prueba. |
 | CloudWatch | Ingesta y almacenamiento de registros, métricas y alarmas. | Retención de registros de siete días. |
 | Copias DynamoDB | Almacenamiento de cada copia durante el tiempo que se conserva. | Crear una copia manual solo cuando sea necesaria y eliminar las de prueba que ya no se requieran. |
 
