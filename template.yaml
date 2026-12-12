@@ -9,6 +9,10 @@ Parameters:
     AllowedValues:
       - dev
       - prod
+  SenderEmail:
+    Type: String
+    Description: Remitente verificado en SES para el recordatorio (p. ej. talleres@tu-dominio.edu)
+    AllowedPattern: '^[^@\s]+@[^@\s]+$'
 
 Resources:
   WorkshopsTable:
@@ -46,7 +50,7 @@ Resources:
           Value: Workshops
         - Key: Env
           Value: !Ref Stage
-  
+
   WorkshopsApi:
     Type: AWS::Serverless::Api
     Properties:
@@ -55,6 +59,7 @@ Resources:
       EndpointConfiguration:
         Type: REGIONAL
       Auth:
+        DefaultAuthorizer: WorkshopsCognitoAuthorizer
         Authorizers:
           WorkshopsCognitoAuthorizer:
             UserPoolArn: !GetAtt WorkshopsUserPool.Arn
@@ -62,6 +67,111 @@ Resources:
         Project: Workshops
         Env: !Ref Stage
 
+  WorkshopsApiFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub '${AWS::StackName}-api'
+      CodeUri: backend/
+      Handler: app.lambda_handler
+      Runtime: python3.12
+      Timeout: 15
+      MemorySize: 128
+      Environment:
+        Variables:
+          TABLE_NAME: !Ref WorkshopsTable
+          EVENT_BUS_NAME: !Ref WorkshopsEventBus
+          SCHEDULE_GROUP_NAME: !Ref WorkshopsReminderScheduleGroup
+          REMINDER_FUNCTION_ARN: !GetAtt WorkshopsReminderFunction.Arn
+          SCHEDULER_ROLE_ARN: !GetAtt WorkshopsReminderSchedulerRole.Arn
+      Policies:
+        - Version: '2012-10-17'
+          Statement:
+            - Effect: Allow
+              Action:
+                - scheduler:CreateSchedule
+                - scheduler:UpdateSchedule
+                - scheduler:DeleteSchedule
+              Resource: !Sub 'arn:${AWS::Partition}:scheduler:${AWS::Region}:${AWS::AccountId}:schedule/${WorkshopsReminderScheduleGroup}/*'
+            - Effect: Allow
+              Action: iam:PassRole
+              Resource: !GetAtt WorkshopsReminderSchedulerRole.Arn
+              Condition:
+                StringEquals:
+                  iam:PassedToService: scheduler.amazonaws.com
+            - Effect: Allow
+              Action:
+                - dynamodb:GetItem
+                - dynamodb:PutItem
+                - dynamodb:UpdateItem
+                - dynamodb:TransactWriteItems
+              Resource: !GetAtt WorkshopsTable.Arn
+            - Effect: Allow
+              Action:
+                - dynamodb:Query
+              Resource:
+                - !GetAtt WorkshopsTable.Arn
+                - !Sub '${WorkshopsTable.Arn}/index/GSI1'
+            - Effect: Allow
+              Action:
+                - events:PutEvents
+              Resource: !GetAtt WorkshopsEventBus.Arn
+      Events:
+        HealthCheck:
+          Type: Api
+          Properties:
+            RestApiId: !Ref WorkshopsApi
+            Path: /api/healthz
+            Method: GET
+            Auth:
+              Authorizer: NONE
+        ListWorkshops:
+          Type: Api
+          Properties:
+            RestApiId: !Ref WorkshopsApi
+            Path: /api/workshops
+            Method: GET
+            Auth:
+              Authorizer: NONE
+        GetWorkshop:
+          Type: Api
+          Properties:
+            RestApiId: !Ref WorkshopsApi
+            Path: /api/workshops/{id}
+            Method: GET
+            Auth:
+              Authorizer: NONE
+        CreateWorkshop:
+          Type: Api
+          Properties:
+            RestApiId: !Ref WorkshopsApi
+            Path: /api/workshops
+            Method: POST
+            Auth:
+              Authorizer: WorkshopsCognitoAuthorizer
+        UpdateWorkshop:
+          Type: Api
+          Properties:
+            RestApiId: !Ref WorkshopsApi
+            Path: /api/workshops/{id}
+            Method: PUT
+            Auth:
+              Authorizer: WorkshopsCognitoAuthorizer
+        CancelWorkshop:
+          Type: Api
+          Properties:
+            RestApiId: !Ref WorkshopsApi
+            Path: /api/workshops/{id}
+            Method: DELETE
+            Auth:
+              Authorizer: WorkshopsCognitoAuthorizer
+        RegisterForWorkshop:
+          Type: Api
+          Properties:
+            RestApiId: !Ref WorkshopsApi
+            Path: /api/workshops/{id}/register
+            Method: POST
+            Auth:
+              Authorizer: WorkshopsCognitoAuthorizer
   WorkshopsFrontendBucket:
     Type: AWS::S3::Bucket
     Properties:
@@ -225,6 +335,126 @@ Resources:
         - Key: Env
           Value: !Ref Stage
 
+  WorkshopsNotificationEmailSubscription:
+    Type: AWS::SNS::Subscription
+    Properties:
+      Protocol: email
+      TopicArn: !Ref WorkshopsNotificationTopic
+      Endpoint: !Ref SenderEmail
+
+  WorkshopsNotificationFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub '${AWS::StackName}-notify'
+      CodeUri: backend/
+      Handler: notify.lambda_handler
+      Runtime: python3.12
+      Timeout: 15
+      MemorySize: 128
+      Environment:
+        Variables:
+          TOPIC_ARN: !Ref WorkshopsNotificationTopic
+      Policies:
+        - Version: '2012-10-17'
+          Statement:
+            - Effect: Allow
+              Action:
+                - sns:Publish
+              Resource: !Ref WorkshopsNotificationTopic
+      Events:
+        StudentRegistered:
+          Type: EventBridgeRule
+          Properties:
+            EventBusName: !Ref WorkshopsEventBus
+            Pattern:
+              detail-type:
+                - STUDENT_REGISTERED
+            RetryPolicy:
+              MaximumRetryAttempts: 3
+              MaximumEventAgeInSeconds: 3600
+      Tags:
+        Project: Workshops
+        Env: !Ref Stage
+  # --- Recordatorio por correo (Scheduler -> Lambda -> SES) ---
+  WorkshopsReminderScheduleGroup:
+    Type: AWS::Scheduler::ScheduleGroup
+    Properties:
+      Name: !Sub '${AWS::StackName}-reminders'
+
+  WorkshopsReminderSchedulerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: scheduler.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+      Policies:
+        - PolicyName: InvokeReminder
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !GetAtt WorkshopsReminderFunction.Arn
+      Tags:
+        - Key: Project
+          Value: Workshops
+        - Key: Env
+          Value: !Ref Stage
+
+  WorkshopsReminderFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub '${AWS::StackName}-reminder'
+      CodeUri: backend/
+      Handler: reminder.lambda_handler
+      Runtime: python3.12
+      Timeout: 60
+      MemorySize: 128
+      Environment:
+        Variables:
+          TABLE_NAME: !Ref WorkshopsTable
+          USER_POOL_ID: !Ref WorkshopsUserPool
+          SENDER_EMAIL: !Ref SenderEmail
+      Policies:
+        - Version: '2012-10-17'
+          Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:GetItem
+                - dynamodb:Query
+                - dynamodb:UpdateItem
+              Resource: !GetAtt WorkshopsTable.Arn
+            - Effect: Allow
+              Action: cognito-idp:ListUsers
+              Resource: !GetAtt WorkshopsUserPool.Arn
+            - Effect: Allow
+              Action: ses:SendEmail
+              Resource: !Sub 'arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:identity/*'
+              Condition:
+                StringEquals:
+                  ses:FromAddress: !Ref SenderEmail
+      Tags:
+        Project: Workshops
+        Env: !Ref Stage
+
+  WorkshopsReminderLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${AWS::StackName}-reminder'
+      RetentionInDays: 7
+      Tags:
+        - Key: Project
+          Value: Workshops
+        - Key: Env
+          Value: !Ref Stage
+
   WorkshopsUserPool:
     Type: AWS::Cognito::UserPool
     Properties:
@@ -243,8 +473,79 @@ Resources:
       GroupName: admin
       Description: Administradores de la aplicación de talleres
       UserPoolId: !Ref WorkshopsUserPool
+  WorkshopsUserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      ClientName: !Sub '${AWS::StackName}-web'
+      UserPoolId: !Ref WorkshopsUserPool
+      GenerateSecret: false
+      PreventUserExistenceErrors: ENABLED
+      EnableTokenRevocation: true
+      AllowedOAuthFlowsUserPoolClient: true
+      AllowedOAuthFlows:
+        - code
+      AllowedOAuthScopes:
+        - openid
+        - email
+        - profile
+      SupportedIdentityProviders:
+        - COGNITO
+      CallbackURLs:
+        - !Sub 'https://${WorkshopsDistribution.DomainName}/callback.html'
+      LogoutURLs:
+        - !Sub 'https://${WorkshopsDistribution.DomainName}/'
+
+  WorkshopsUserPoolDomain:
+    Type: AWS::Cognito::UserPoolDomain
+    Properties:
+      Domain: !Sub 'workshops-${AWS::AccountId}'
+      UserPoolId: !Ref WorkshopsUserPool
+  WorkshopsApiLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${AWS::StackName}-api'
+      RetentionInDays: 7
+      Tags:
+        - Key: Project
+          Value: Workshops
+        - Key: Env
+          Value: !Ref Stage
+
+  WorkshopsNotificationLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${AWS::StackName}-notify'
+      RetentionInDays: 7
+      Tags:
+        - Key: Project
+          Value: Workshops
+        - Key: Env
+          Value: !Ref Stage
+
+  WorkshopsApiErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${AWS::StackName}-api-lambda-errors'
+      AlarmDescription: Alarma cuando la Lambda de API registra errores
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - Name: FunctionName
+          Value: !Sub '${AWS::StackName}-api'
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      Tags:
+        - Key: Project
+          Value: Workshops
+        - Key: Env
+          Value: !Ref Stage
 
 Outputs:
+
   WorkshopsTableName:
     Description: Nombre de la tabla DynamoDB
     Value: !Ref WorkshopsTable
@@ -260,10 +561,22 @@ Outputs:
   WorkshopsUserPoolId:
     Description: ID del grupo de usuarios Cognito
     Value: !Ref WorkshopsUserPool
-  
+
+  WorkshopsUserPoolClientId:
+    Description: ID del cliente público de Cognito para el frontend
+    Value: !Ref WorkshopsUserPoolClient
+
+  WorkshopsCognitoDomain:
+    Description: Dominio de inicio de sesión de Cognito
+    Value: !Sub 'https://${WorkshopsUserPoolDomain}.auth.${AWS::Region}.amazoncognito.com'
+
   WorkshopsFrontendURL:
     Description: URL pública de la aplicación web
     Value: !Sub 'https://${WorkshopsDistribution.DomainName}'
+
+  WorkshopsReminderFunctionName:
+    Description: Lambda del recordatorio (para la prueba manual en dev)
+    Value: !Ref WorkshopsReminderFunction
 
   WorkshopsFrontendBucketName:
     Description: Bucket privado donde se publicará la web

@@ -23,3 +23,5 @@ coverage/
 # Sistema operativo y editor
 .DS_Store
 .vscode/
+
+samconfig.toml

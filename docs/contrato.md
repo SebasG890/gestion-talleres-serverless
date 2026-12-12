@@ -97,5 +97,10 @@ Los handlers reciben estos nombres cuando los necesiten:
 - `TABLE_NAME`: nombre de la tabla DynamoDB.
 - `EVENT_BUS_NAME`: nombre del bus de EventBridge.
 - `TOPIC_ARN`: ARN del tema SNS.
+- `SCHEDULE_GROUP_NAME`: grupo de EventBridge Scheduler usado por la API.
+- `REMINDER_FUNCTION_ARN`: ARN de la Lambda que envía recordatorios.
+- `SCHEDULER_ROLE_ARN`: rol que Scheduler usa para invocar la Lambda de recordatorios.
+- `USER_POOL_ID`: grupo de usuarios Cognito que consulta la Lambda de recordatorios.
+- `SENDER_EMAIL`: dirección verificada en SES usada como remitente.
 
 Las credenciales de AWS las proporciona el rol de ejecución de Lambda. No se guardan claves de AWS en el código ni en GitHub.
