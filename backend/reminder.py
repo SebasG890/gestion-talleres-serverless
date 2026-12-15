@@ -28,6 +28,7 @@ def verified_email(sub):
     return attrs.get("email")
 
 
+# Prepara el texto del recordatorio y solicita su envío mediante Amazon SES.
 def send_email(to, workshop):
     start = parse_iso(workshop["startAt"]).strftime("%d/%m/%Y a las %H:%M UTC")
     text = (f"Hola:\n\nTe recordamos que mañana tienes el taller «{workshop['name']}».\n"
@@ -55,12 +56,14 @@ def claim(key, start_at):
         raise
 
 
+# Quita la marca del recordatorio fallido para permitir otro intento de envío.
 def release(key, start_at):
     table().update_item(Key=key, UpdateExpression="REMOVE reminderSentFor",
                         ConditionExpression="reminderSentFor = :s",
                         ExpressionAttributeValues={":s": start_at})
 
 
+# Procesa el aviso programado y envía recordatorios a inscritos con correo verificado.
 def lambda_handler(event, context):
     workshop_id, start_at = event.get("workshopId"), event.get("startAt")
     if not workshop_id or not start_at:

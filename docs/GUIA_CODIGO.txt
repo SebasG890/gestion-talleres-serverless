@@ -1,0 +1,428 @@
+GUIA PARA ENTENDER EL CODIGO DE GESTION DE TALLERES
+===================================================
+
+Proyecto: gestion-talleres-serverless
+Objetivo: explicar dónde vive el código que hace funcionar la web, la API,
+las funciones Lambda, la infraestructura y el despliegue.
+
+COMO LEER ESTA GUIA
+-------------------
+Empieza por el mapa de archivos y el recorrido de una solicitud. Después lee
+la parte del frontend, el backend y las Lambdas. Al final se explica cómo se
+declara la infraestructura y cómo llega una versión nueva a AWS.
+
+La fuente de verdad del código está en frontend/, backend/, template.yaml y
+.github/workflows/. La carpeta .aws-sam/build/ es una salida generada por
+sam build; sirve para construir/desplegar, pero no es donde se deben hacer
+cambios permanentes. Al volver a ejecutar sam build, SAM vuelve a generarla.
+
+
+1. MAPA RAPIDO DEL REPOSITORIO
+-----------------------------
+
+frontend/
+  index.html                 Página pública que carga el catálogo.
+  admin.html                 Página que carga el panel de administración.
+  callback.html              Retorno de Cognito después del inicio de sesión.
+  css/styles.css             Estilos compartidos de las páginas.
+  js/app.js                  Catálogo público, detalle e inscripción.
+  js/admin.js                Formulario y tabla para administrar talleres.
+  js/api.js                  Cliente HTTP usado por la web para llamar la API.
+  js/auth.js                 Inicio/cierre de sesión y tokens de Cognito.
+  js/config.js               Parámetros públicos de Cognito y ruta base de API.
+  js/ui.js                   Componentes DOM, mensajes y utilidades visuales.
+
+backend/
+  app.py                     Lambda principal: enruta las siete rutas HTTP.
+  common.py                  Clientes AWS compartidos, claves y utilidades JSON.
+  notify.py                  Lambda que publica avisos internos en SNS.
+  reminder.py                Lambda que envía recordatorios por correo con SES.
+
+template.yaml                Infraestructura como código (AWS SAM/CloudFormation).
+samconfig.toml               Valores por defecto para despliegues SAM locales.
+.github/workflows/validate-sam.yml
+                             Validación automática y despliegue al entorno dev.
+tests/test_backend.py        Pruebas locales de las rutas y flujos del backend.
+postman/gestion-talleres.postman_collection.json
+                             Solicitudes de ejemplo para probar la API.
+docs/                        Contrato, arquitectura, operación, costos y despliegue.
+
+
+2. COMO FUNCIONA LA APLICACION DE PRINCIPIO A FIN
+-------------------------------------------------
+
+Al abrir la URL pública, CloudFront entrega los archivos estáticos desde un
+bucket privado de S3. Los archivos HTML cargan módulos JavaScript del
+directorio frontend/js/.
+
+Cuando el navegador solicita /api/..., la misma distribución CloudFront envía
+esa ruta a API Gateway. API Gateway invoca la función workshops-dev-api, que
+está implementada en backend/app.py. Esa función lee o escribe en DynamoDB.
+
+Las operaciones de administración o inscripción primero usan Cognito para
+autenticar. API Gateway comprueba el token Cognito en las rutas protegidas.
+La función app.py comprueba además que las operaciones administrativas sean
+de un usuario que pertenezca al grupo "admin".
+
+Al confirmar una inscripción, la API guarda la inscripción y aumenta el
+contador del taller en una transacción de DynamoDB. Después publica un evento
+en EventBridge. La regla de eventos activa backend/notify.py, que publica un
+aviso interno en SNS.
+
+Cuando se crea un taller, la API programa un recordatorio para 24 horas antes
+de su inicio usando EventBridge Scheduler. Scheduler invoca
+backend/reminder.py, que consulta inscritos en DynamoDB, busca en Cognito sus
+correos verificados y envía los recordatorios con SES.
+
+Resumen visual en texto:
+
+  Navegador
+    |-- archivos web --> CloudFront/WAF --> S3 privado
+    |-- /api/* --------> CloudFront/WAF --> API Gateway --> Lambda app.py
+                                                         |--> DynamoDB
+                                                         |--> EventBridge
+                                                         |      --> Lambda notify.py --> SNS
+                                                         |--> EventBridge Scheduler
+                                                                --> Lambda reminder.py
+                                                                     |--> Cognito
+                                                                     |--> SES
+
+
+3. FRONTEND: LO QUE SE EJECUTA EN EL NAVEGADOR
+----------------------------------------------
+
+3.1 Páginas de entrada
+
+frontend/index.html contiene la estructura mínima de la página pública y
+carga frontend/js/app.js. El elemento #view es el espacio donde JavaScript
+dibuja la lista o el detalle de un taller. #session muestra los controles de
+sesión.
+
+frontend/admin.html carga frontend/js/admin.js. Tiene los mismos espacios
+#view y #session, pero el contenido se presenta como formulario y tabla.
+
+frontend/callback.html se usa como URL de retorno del inicio de sesión. Carga
+handleCallback() de auth.js para comprobar el resultado de Cognito y regresar
+a la página que el usuario estaba viendo.
+
+3.2 Catálogo e inscripción: frontend/js/app.js
+
+app.js solicita páginas de talleres usando api.list(), crea tarjetas y permite
+abrir el detalle mediante una ruta en el hash del navegador, por ejemplo
+#/taller/ID. En el detalle llama api.get(). Si el usuario no inició sesión,
+ofrece entrar con Cognito; si ya inició sesión, permite api.register().
+
+El frontend muestra los errores de conflicto con mensajes entendibles, como
+"ya estabas inscrito", "está lleno" o "fue cancelado". La API es la autoridad
+final: esos mensajes visuales no sustituyen las comprobaciones del servidor.
+
+3.3 Panel de administración: frontend/js/admin.js
+
+admin.js comprueba si hay usuario y si su token contiene el grupo admin. Si
+no, muestra una explicación y no construye el panel. Si sí, carga la tabla y
+permite crear, editar y cancelar talleres.
+
+Los formularios de fecha usan hora local del navegador. toInput() convierte
+la fecha UTC de la API a un valor datetime-local; fromInput() vuelve a
+convertir el dato del formulario a UTC con sufijo Z antes de enviarlo.
+Cancelar cambia el estado del taller; no borra físicamente sus datos.
+
+Esta comprobación del panel solo controla la interfaz. La protección real
+también está en API Gateway y backend/app.py.
+
+3.4 Comunicación con la API: frontend/js/api.js
+
+api.js centraliza fetch() y la construcción de solicitudes. Usa CONFIG.apiBase,
+que actualmente vale /api; así el navegador llama al mismo dominio CloudFront
+y no necesita conocer directamente el dominio de API Gateway.
+
+Para solicitudes protegidas obtiene el ID token de auth.js y lo envía como
+Authorization: Bearer <token>. Para cuerpos JSON establece Content-Type. Una
+respuesta 204 se devuelve sin intentar leer JSON. Las respuestas problem+json
+se convierten en ApiError con status, code y detail para que la interfaz pueda
+mostrar un mensaje adecuado.
+
+3.5 Inicio de sesión: frontend/js/auth.js y frontend/js/config.js
+
+auth.js implementa authorization code + PKCE para el Hosted UI de Cognito.
+Genera un verificador secreto temporal y un desafío SHA-256, redirige al
+usuario a Cognito, y luego intercambia el código de retorno por tokens. Guarda
+tokens en sessionStorage, renueva el ID token con refresh token cuando vence
+y elimina la sesión al cerrar sesión.
+
+config.js contiene valores públicos que el navegador necesita: dominio de
+Cognito, ID del cliente público, scopes y rutas de callback/salida. El cliente
+Cognito no tiene client secret; PKCE está diseñado para clientes públicos.
+Estos identificadores públicos no son claves de AWS. Las rutas de callback y
+logout deben coincidir con las declaradas en template.yaml.
+
+3.6 Utilidades visuales: frontend/js/ui.js
+
+ui.js crea elementos del DOM, formatea fechas, presenta avisos y dibuja los
+controles de sesión compartidos. Los datos del servidor se insertan como texto
+en nodos DOM, evitando construir la interfaz con innerHTML.
+
+
+4. BACKEND Y RUTAS HTTP
+----------------------
+
+4.1 Punto de entrada: backend/app.py
+
+template.yaml conecta la Lambda de API con Handler: app.lambda_handler. Cuando
+llega una solicitud, API Gateway entrega un evento con método HTTP, ruta,
+parámetros, cuerpo y claims Cognito. lambda_handler busca el par método/ruta
+en ROUTES y ejecuta el handler correspondiente.
+
+Rutas implementadas:
+
+  GET    /api/healthz                         healthz
+  GET    /api/workshops                       list_workshops
+  GET    /api/workshops/{id}                  get_one
+  POST   /api/workshops                       create_workshop (admin)
+  PUT    /api/workshops/{id}                  update_workshop (admin)
+  DELETE /api/workshops/{id}                  cancel_workshop (admin)
+  POST   /api/workshops/{id}/register         register (usuario autenticado)
+
+app.py también valida cuerpos y campos, fechas UTC, capacidad y permisos. Los
+errores esperados se transforman a application/problem+json. Los errores
+inesperados se escriben en CloudWatch y se devuelven como error 500 genérico.
+
+La lista usa paginación: limit define el número máximo de elementos y
+nextCursor permite pedir la página siguiente. El cursor está codificado en
+Base64 URL-safe y contiene la clave de continuación de DynamoDB.
+
+La inscripción usa una transacción DynamoDB: intenta crear un registro único
+para ese usuario y aumenta registeredCount solo si el taller sigue programado
+y aún hay espacio. De este modo, dos solicitudes simultáneas no pueden
+sobrepasar la capacidad. Si DynamoDB cancela la transacción, el backend lee
+el estado actual y devuelve un conflicto concreto.
+
+4.2 Utilidades compartidas: backend/common.py
+
+common.py crea y reutiliza clientes boto3 dentro del contenedor Lambda, obtiene
+la tabla configurada en TABLE_NAME, genera las claves de DynamoDB, formatea
+fechas UTC y serializa Decimal (tipo que DynamoDB usa para números) a JSON.
+Las otras funciones importan estas utilidades.
+
+4.3 Reglas de identidad
+
+API Gateway usa el autorizador de User Pool Cognito descrito en template.yaml
+para validar tokens en rutas protegidas. En app.py, claims_of() lee los claims
+ya validados; require_user() exige sub, y require_admin() exige el grupo
+"admin". En la inscripción, el sub del token se usa como identidad; el
+navegador no puede elegir otro usuario enviando un userId en el cuerpo.
+
+
+5. LAS TRES LAMBDAS
+-------------------
+
+5.1 Lambda de API: backend/app.py
+
+Nombre desplegado por defecto: workshops-dev-api.
+Handler declarado: app.lambda_handler.
+Activación: API Gateway para las siete rutas.
+Responsabilidad: validar solicitudes, administrar talleres, registrar
+usuarios, consultar/actualizar DynamoDB, programar recordatorios y publicar
+eventos de aplicación.
+
+Al crear un taller, además de guardar los datos, sincroniza el recordatorio y
+publica WORKSHOP_CREATED. Si cambia su fecha de inicio, actualiza el
+recordatorio. Si se cancela, cambia el estado y elimina el horario pendiente.
+Si la hora para el aviso de 24 horas ya pasó, conserva el taller y marca el
+recordatorio como too_late.
+
+5.2 Lambda de avisos internos: backend/notify.py
+
+Nombre desplegado por defecto: workshops-dev-notify.
+Handler declarado: notify.lambda_handler.
+Activación: regla EventBridge para detail-type STUDENT_REGISTERED.
+Responsabilidad: publicar en el tema SNS un aviso interno de nueva
+inscripción. El mensaje solo incluye tipo de evento, id del taller y fecha de
+inscripción; no incluye correo ni nombre del estudiante.
+
+La API también emite WORKSHOP_CREATED, pero la regla de esta Lambda solo está
+configurada para STUDENT_REGISTERED. Por eso crear un taller no activa este
+aviso SNS en la configuración actual. Si SNS falla, la excepción permite que
+EventBridge aplique sus reintentos.
+
+El tema SNS también tiene una suscripción de correo definida en template.yaml
+con SenderEmail. La persona destinataria debe confirmar la suscripción desde
+el mensaje que SNS envía.
+
+5.3 Lambda de recordatorios: backend/reminder.py
+
+Nombre desplegado por defecto: workshops-dev-reminder.
+Handler declarado: reminder.lambda_handler.
+Activación: EventBridge Scheduler, a la hora de inicio menos 24 horas.
+Responsabilidad: enviar correo de recordatorio con Amazon SES.
+
+La Lambda verifica que el taller siga programado y que el startAt del evento
+coincida con la fecha vigente. Así ignora recordatorios atrasados de un taller
+reprogramado o cancelado. Consulta los registros REG#USER#... en DynamoDB,
+busca el correo del usuario en Cognito y solo usa cuentas habilitadas con
+email_verified=true.
+
+Cada inscripción guarda reminderSentFor antes del envío para impedir envíos
+repetidos. Si el correo no está verificado, no se envía. Si SES falla, se
+quita esa marca para que el reintento de Lambda vuelva a intentarlo solo para
+esa inscripción. El cuerpo del correo está en inglés/código sencillo dentro
+de send_email(); el remitente configurado debe estar verificado en SES.
+
+
+6. COMO SE GUARDAN LOS DATOS
+---------------------------
+
+La tabla se define en template.yaml como WorkshopsTable y se llama usando el
+nombre de pila, por ejemplo workshops-dev-workshops. Usa DynamoDB con cobro
+PAY_PER_REQUEST, cifrado en reposo y una clave compuesta:
+
+  PK = WORKSHOP#<id del taller>
+  SK = META                         datos principales del taller
+  SK = REG#USER#<sub de Cognito>    inscripción de un usuario
+
+El índice secundario global GSI1 ordena/consulta el catálogo:
+
+  GSI1PK = WORKSHOP#ALL
+  GSI1SK = fecha de inicio ISO UTC
+
+Las claves, campos públicos y estados se describen también en docs/contrato.md.
+La tabla almacena tanto metadatos como inscripciones; la relación se basa en
+PK compartida y distintos valores SK.
+
+
+7. INFRAESTRUCTURA EN template.yaml
+-----------------------------------
+
+template.yaml es la definición declarativa para AWS SAM, que se transforma en
+recursos de CloudFormation. Modifica esta plantilla para cambiar infraestructura
+de forma persistente. AWS crea/actualiza los recursos al desplegar la pila.
+
+Principales recursos declarados:
+
+  WorkshopsTable                    DynamoDB para talleres e inscripciones.
+  WorkshopsApi                      API Gateway REST con autorizador Cognito.
+  WorkshopsApiFunction              Lambda backend/app.py y permisos IAM.
+  WorkshopsFrontendBucket            S3 privado para archivos web.
+  WorkshopsOriginAccessControl       Acceso firmado CloudFront -> S3.
+  WorkshopsWebACL                    AWS WAF: reglas comunes y límite por IP.
+  WorkshopsDistribution              CloudFront: S3 por defecto y /api/* a API.
+  WorkshopsFrontendBucketPolicy     Permite leer objetos a esa distribución.
+  WorkshopsEventBus                  Bus de eventos para eventos de la API.
+  WorkshopsNotificationTopic         Tema SNS de avisos internos.
+  WorkshopsNotificationFunction      Lambda backend/notify.py.
+  WorkshopsReminderScheduleGroup     Grupo de horarios Scheduler.
+  WorkshopsReminderSchedulerRole     Permiso para Scheduler -> Lambda reminder.
+  WorkshopsReminderFunction          Lambda backend/reminder.py y permisos.
+  WorkshopsUserPool                  Usuarios Cognito.
+  WorkshopsAdminGroup                Grupo Cognito "admin".
+  WorkshopsUserPoolClient             Cliente web público y configuración OAuth.
+  WorkshopsUserPoolDomain             Hosted UI de Cognito.
+  Log groups y alarma                 CloudWatch y alarma de errores de API.
+
+CloudFront tiene dos orígenes. Las rutas normales se leen desde S3; /api/*
+se envía a API Gateway en HTTPS. El WAF está asociado a CloudFront. S3 bloquea
+acceso público y su política permite lectura desde la distribución concreta.
+
+Los bloques Events de la función de API conectan rutas con API Gateway y
+declaran qué rutas son públicas o usan Cognito. Las Policies de cada Lambda
+definen los permisos mínimos para los servicios AWS que utiliza.
+
+Parameters Stage y SenderEmail cambian según entorno/despliegue. Outputs al
+final de la plantilla muestran nombre de tabla, bus, tema, datos Cognito,
+URL web, Lambda de recordatorio y bucket de frontend.
+
+Aunque Stage acepta dev y prod, la guía de despliegue del proyecto describe la
+pila activa como workshops-dev en us-east-1. No asumas que existe una pila prod.
+
+
+8. VALIDACION Y DESPLIEGUE
+--------------------------
+
+8.1 Workflow: .github/workflows/validate-sam.yml
+
+El workflow se activa en pushes a dev y feature/**, y en pull requests con
+destino dev. El trabajo Validate application instala Python 3.12 y
+dependencias de prueba, ejecuta pytest, valida template.yaml con SAM, compila
+la aplicación con sam build y verifica que la colección Postman sea JSON
+válido.
+
+El trabajo Deploy dev depende de que Validate application termine bien. Solo
+corre cuando el evento es push directo a dev. GitHub Actions obtiene
+credenciales temporales con OIDC y AWS_DEPLOY_ROLE_ARN; no se guarda una clave
+AWS de larga duración en el repositorio. SAM despliega/actualiza la pila
+workshops-dev usando el bucket de artefactos indicado por SAM_ARTIFACTS_BUCKET
+y el rol CloudFormation indicado por CFN_EXECUTION_ROLE_ARN. Luego el workflow
+lee el nombre del bucket de frontend desde los outputs de CloudFormation y
+sincroniza frontend/ a S3.
+
+Los valores de AWS_DEPLOY_ROLE_ARN, CFN_EXECUTION_ROLE_ARN y
+SAM_ARTIFACTS_BUCKET son variables de GitHub Actions. SENDER_EMAIL es un
+secreto configurado en GitHub Actions. No se deben copiar credenciales o
+secretos al código ni a este documento.
+
+8.2 Configuración local: samconfig.toml
+
+samconfig.toml ofrece valores predeterminados al ejecutar SAM localmente:
+nombre de pila, región, perfil, bucket resuelto por SAM, capacidades IAM y
+parámetros. Verifica esos valores antes de usar despliegue local; la ruta
+normal documentada para cambios compartidos es el workflow de GitHub Actions.
+
+8.3 Comandos de validación
+
+Desde la raíz del proyecto, si tienes SAM CLI y dependencias instaladas:
+
+  sam validate --lint --region us-east-1
+  sam build --region us-east-1
+  python -m pytest -q tests
+
+La guía docs/despliegue.md explica el alcance y el flujo ya configurado.
+docs/operacion.md explica registros, alarmas y recuperación. docs/costos.md
+resume recursos y consideraciones de costos.
+
+No editar .aws-sam/build/template.yaml a mano: es una copia construida.
+Edita template.yaml y los archivos fuente, y vuelve a compilar.
+
+
+9. PRUEBAS Y DOCUMENTACION DE REFERENCIA
+----------------------------------------
+
+tests/test_backend.py usa moto para simular servicios AWS en pruebas. Sirve
+para entender escenarios como permisos, paginación, registro duplicado,
+capacidad concurrente, recordatorios reprogramados y reintentos de correo.
+Las pruebas prueban handlers; no son el código que se ejecuta en producción.
+
+postman/gestion-talleres.postman_collection.json contiene llamadas de ejemplo
+para explorar el contrato HTTP.
+
+Otros documentos útiles:
+
+  docs/arquitectura.md   Resumen de servicios y conexiones entre ellos.
+  docs/contrato.md       Campos, estados, permisos y forma de guardar datos.
+  docs/api.md            Rutas HTTP y ejemplos.
+  docs/despliegue.md     Pipeline y pasos de despliegue.
+  docs/operacion.md      CloudWatch, alarmas y recuperación.
+  docs/costos.md         Recursos y costos a considerar.
+  docs/INTEGRACION.md    Lista histórica de integración entre partes.
+  README.md              Entrada breve al repositorio.
+
+
+10. ORDEN SUGERIDO PARA RECORRER EL CODIGO
+------------------------------------------
+
+1. frontend/index.html y frontend/js/app.js: entiende la pantalla pública.
+2. frontend/js/api.js: mira cómo se hacen las solicitudes HTTP.
+3. frontend/js/auth.js y frontend/js/config.js: sigue el inicio de sesión.
+4. backend/app.py: localiza ROUTES y lee cada handler de API.
+5. backend/common.py: revisa las utilidades y las claves DynamoDB.
+6. backend/notify.py y backend/reminder.py: sigue los dos trabajos asíncronos.
+7. template.yaml: encuentra cada handler y el recurso que lo activa.
+8. .github/workflows/validate-sam.yml: sigue validación y despliegue.
+9. tests/test_backend.py: lee ejemplos de comportamiento esperado.
+
+Para saber dónde está una ruta HTTP, busca primero su Path en template.yaml y
+luego el mismo método y ruta en el diccionario ROUTES de backend/app.py. Para
+saber dónde vive un recurso AWS, busca su nombre lógico en template.yaml. Para
+entender qué inicia una Lambda, mira Handler y Events en el recurso SAM de esa
+función.
+
+FIN DE LA GUIA

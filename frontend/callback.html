@@ -14,6 +14,7 @@
   <script type="module">
     import { handleCallback } from "./js/auth.js";
     try {
+      // Completa la sesión con Cognito y regresa a la página solicitada.
       const target = await handleCallback();
       window.location.replace(target);
     } catch (e) {

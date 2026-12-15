@@ -12,6 +12,7 @@ const CONFLICTS = {
   CANCELLED: "Este taller fue cancelado.",
 };
 
+// Construye una tarjeta con los datos del taller y los cupos disponibles.
 function card(w) {
   const left = Math.max(0, w.capacity - w.registeredCount);
   return el("li", { class: `card ${w.status}` },
@@ -24,6 +25,7 @@ function card(w) {
         w.status === "cancelled" ? STATUS.cancelled : left ? `${left} cupos libres` : "Lleno")));
 }
 
+// Dibuja el catálogo y prepara la carga de las siguientes páginas de talleres.
 async function showList() {
   const list = el("ul", { class: "grid" });
   const status = el("div");
@@ -31,6 +33,7 @@ async function showList() {
   view.replaceChildren(el("h2", {}, "Talleres"), status, list, el("div", { class: "center" }, more));
   nextCursor = null;
 
+  // Solicita la siguiente página y añade sus talleres al catálogo visible.
   async function load() {
     more.disabled = true;
     message(status, "Cargando…");
@@ -50,6 +53,7 @@ async function showList() {
   await load();
 }
 
+// Carga el detalle del taller y muestra las opciones de sesión o inscripción.
 async function showDetail(id) {
   view.replaceChildren(el("p", {}, "Cargando…"));
   let w;
@@ -70,6 +74,7 @@ async function showDetail(id) {
     actions.append(el("button", { class: "btn", onclick: () => login() }, "Inicia sesión para inscribirte"));
   } else {
     const btn = el("button", { class: "btn" }, "Inscribirme");
+    // Envía la inscripción y muestra su confirmación o el motivo del rechazo.
     btn.addEventListener("click", async () => {
       btn.disabled = true;
       message(status, "Enviando inscripción…");
@@ -103,6 +108,7 @@ async function showDetail(id) {
       status, actions));
 }
 
+// Elige entre catálogo y detalle según la ruta # de la URL.
 function route() {
   const m = window.location.hash.match(/^#\/taller\/(.+)$/);
   if (m) showDetail(decodeURIComponent(m[1]));

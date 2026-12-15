@@ -9,6 +9,7 @@ log = logging.getLogger()
 log.setLevel(logging.INFO)
 
 
+# Recibe una inscripción de EventBridge y publica un aviso interno sin datos personales en SNS.
 def lambda_handler(event, context):
     detail_type = event.get("detail-type")
     detail = event.get("detail") or {}

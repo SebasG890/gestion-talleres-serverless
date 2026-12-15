@@ -27,6 +27,7 @@ ISO_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$")
 
 
 class ApiError(Exception):
+    # Guarda el estado HTTP y los detalles de un error que se devolverá al navegador.
     def __init__(self, status, title, detail, code=None):
         super().__init__(detail)
         self.status, self.title, self.detail, self.code = status, title, detail, code
@@ -34,11 +35,13 @@ class ApiError(Exception):
 
 # ---------- respuestas ----------
 
+# Construye la respuesta HTTP con un cuerpo JSON.
 def json_response(status, body):
     return {"statusCode": status, "headers": {"Content-Type": "application/json"},
             "body": to_json(body)}
 
 
+# Convierte un error esperado en una respuesta JSON con detalles del problema.
 def problem(err):
     body = {"type": "about:blank", "title": err.title, "status": err.status, "detail": err.detail}
     if err.code:
@@ -47,16 +50,19 @@ def problem(err):
             "body": to_json(body)}
 
 
+# Selecciona los campos del taller que se pueden devolver al navegador.
 def public(item):
     return {k: item[k] for k in PUBLIC_FIELDS if k in item}
 
 
 # ---------- identidad (claims ya validados por el autorizador Cognito de API Gateway) ----------
 
+# Lee la identidad que el autorizador Cognito ya validó para esta solicitud.
 def claims_of(event):
     return ((event.get("requestContext") or {}).get("authorizer") or {}).get("claims") or {}
 
 
+# Convierte los grupos Cognito recibidos en una colección de nombres.
 def groups_of(claims):
     raw = claims.get("cognito:groups", "")
     if isinstance(raw, list):
@@ -65,6 +71,7 @@ def groups_of(claims):
     return {g for g in re.split(r"[\s,\[\]]+", str(raw)) if g}
 
 
+# Exige una identidad autenticada y devuelve sus datos del token.
 def require_user(event):
     claims = claims_of(event)
     if not claims.get("sub"):
@@ -72,6 +79,7 @@ def require_user(event):
     return claims
 
 
+# Exige que el usuario autenticado pertenezca al grupo admin.
 def require_admin(event):
     claims = require_user(event)
     if "admin" not in groups_of(claims):
@@ -81,6 +89,7 @@ def require_admin(event):
 
 # ---------- validación ----------
 
+# Decodifica el cuerpo de la solicitud y comprueba que sea un objeto JSON.
 def parse_body(event):
     raw = event.get("body") or ""
     if event.get("isBase64Encoded"):
@@ -94,6 +103,7 @@ def parse_body(event):
     return data
 
 
+# Valida la fecha UTC recibida y la normaliza al formato usado en la tabla.
 def normalize_dt(value, field):
     if not isinstance(value, str) or not ISO_RE.match(value):
         raise ApiError(400, "Solicitud inválida",
@@ -105,6 +115,7 @@ def normalize_dt(value, field):
     return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+# Comprueba los campos, las fechas y la capacidad antes de guardar un taller.
 def validate_workshop(data):
     out = {}
     for field, max_len in TEXT_FIELDS.items():
@@ -125,6 +136,7 @@ def validate_workshop(data):
     return out
 
 
+# Busca los datos principales del taller o devuelve un error si no existe.
 def get_workshop(workshop_id):
     item = table().get_item(Key={"PK": workshop_pk(workshop_id), "SK": "META"}).get("Item")
     if not item:
@@ -146,10 +158,12 @@ def put_event(detail_type, detail):
         log.exception("No se pudo publicar %s", detail_type)
 
 
+# Genera el nombre estable del recordatorio de un taller.
 def schedule_name(workshop_id):
     return f"reminder-{workshop_id}"
 
 
+# Elimina el horario pendiente del taller e ignora si ya no existe.
 def delete_reminder(workshop_id):
     group = os.environ.get("SCHEDULE_GROUP_NAME")
     if not group:
@@ -206,14 +220,17 @@ def sync_reminder(workshop_id, start_at):
 
 # ---------- rutas ----------
 
+# Responde que el handler de la API está disponible.
 def healthz(event, _id):
     return json_response(200, {"status": "ok"})
 
 
+# Codifica la clave de continuación de DynamoDB para enviarla al navegador.
 def encode_cursor(key):
     return base64.urlsafe_b64encode(to_json(key).encode()).decode()
 
 
+# Recupera y valida la clave de continuación recibida en el catálogo.
 def decode_cursor(cursor):
     try:
         key = json.loads(base64.urlsafe_b64decode(cursor.encode()))
@@ -225,6 +242,7 @@ def decode_cursor(cursor):
     return key
 
 
+# Consulta una página de talleres ordenados por fecha y devuelve el siguiente cursor.
 def list_workshops(event, _id):
     qs = event.get("queryStringParameters") or {}
     try:
@@ -243,10 +261,12 @@ def list_workshops(event, _id):
                                "nextCursor": encode_cursor(last) if last else None})
 
 
+# Devuelve los campos públicos de un taller.
 def get_one(event, workshop_id):
     return json_response(200, public(get_workshop(workshop_id)))
 
 
+# Crea un taller como administrador, programa su aviso y publica el evento de creación.
 def create_workshop(event, _id):
     require_admin(event)
     data = validate_workshop(parse_body(event))
@@ -260,6 +280,7 @@ def create_workshop(event, _id):
     return json_response(201, public(item))
 
 
+# Actualiza el taller y reprograma el aviso si cambia la fecha de inicio.
 def update_workshop(event, workshop_id):
     require_admin(event)
     data = validate_workshop(parse_body(event))
@@ -291,6 +312,7 @@ def update_workshop(event, workshop_id):
     return json_response(200, public(resp["Attributes"]))
 
 
+# Marca el taller como cancelado y elimina su recordatorio pendiente.
 def cancel_workshop(event, workshop_id):
     require_admin(event)
     item = get_workshop(workshop_id)
@@ -305,6 +327,7 @@ def cancel_workshop(event, workshop_id):
     return {"statusCode": 204, "headers": {}, "body": ""}
 
 
+# Guarda la inscripción y aumenta el contador en una sola transacción, respetando los cupos.
 def register(event, workshop_id):
     claims = require_user(event)
     sub = claims["sub"]
@@ -357,6 +380,7 @@ ROUTES = {
 }
 
 
+# Dirige cada solicitud HTTP a su función y convierte las excepciones en respuestas.
 def lambda_handler(event, context):
     method = event.get("httpMethod", "")
     resource = event.get("resource") or ""

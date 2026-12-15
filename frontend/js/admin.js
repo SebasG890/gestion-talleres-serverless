@@ -7,12 +7,15 @@ const view = document.getElementById("view");
 const FIELDS = ["name", "description", "category", "location", "startAt", "endAt", "capacity"];
 
 // <input type="datetime-local"> trabaja en hora local; la API usa UTC con "Z".
+// Convierte una fecha UTC al formato local que necesita el formulario.
 const toInput = (iso) => {
   const d = new Date(iso);
   return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
 };
+// Convierte la fecha local del formulario a UTC para enviarla a la API.
 const fromInput = (v) => new Date(v).toISOString().replace(/\.\d{3}Z$/, "Z");
 
+// Crea el formulario compartido para crear y editar talleres.
 function buildForm(onSaved) {
   const status = el("div");
   const f = el("form", { class: "form" },
@@ -32,11 +35,13 @@ function buildForm(onSaved) {
       el("button", { class: "btn btn-ghost", type: "reset" }, "Limpiar")));
   let editingId = null;
 
+  // Restablece el formulario al modo de creación al pulsar Limpiar.
   f.addEventListener("reset", () => {
     editingId = null;
     f.querySelector("#form-title").textContent = "Nuevo taller";
     message(status, "");
   });
+  // Prepara los datos, crea o actualiza el taller y recarga la tabla al guardar.
   f.addEventListener("submit", async (ev) => {
     ev.preventDefault();
     const data = Object.fromEntries(new FormData(f));
@@ -55,6 +60,7 @@ function buildForm(onSaved) {
       message(status, e.message, "error");
     }
   });
+  // Carga el taller seleccionado en el formulario para editarlo.
   f.edit = (w) => {
     editingId = w.id;
     f.querySelector("#form-title").textContent = `Editar: ${w.name}`;
@@ -67,6 +73,7 @@ function buildForm(onSaved) {
   return f;
 }
 
+// Recorre todas las páginas de la API y llena la tabla administrativa.
 async function loadTable(tbody, status) {
   tbody.replaceChildren();
   let cursor = null;
@@ -82,6 +89,7 @@ async function loadTable(tbody, status) {
 }
 
 let form;
+// Construye una fila del taller con las acciones de editar y cancelar.
 function row(w, tbody, status) {
   const active = w.status !== "cancelled";
   return el("tr", { class: w.status },
@@ -93,6 +101,7 @@ function row(w, tbody, status) {
       active ? el("button", { class: "btn btn-ghost", onclick: () => form.edit(w) }, "Editar") : null,
       active ? el("button", {
         class: "btn btn-danger",
+        // Pide confirmar la cancelación y actualiza la tabla cuando la API termina.
         onclick: async () => {
           if (!confirm(`¿Cancelar «${w.name}»? Los inscritos no recibirán recordatorio.`)) return;
           try {
