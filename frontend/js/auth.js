@@ -4,15 +4,18 @@ import { CONFIG } from "./config.js";
 const TOKENS = "talleres.tokens";
 const PKCE = "talleres.pkce";
 
+// Codifica bytes en Base64 compatible con los parámetros de una URL.
 function b64url(bytes) {
   return btoa(String.fromCharCode(...new Uint8Array(bytes)))
     .replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
+// Genera un valor aleatorio para proteger el intercambio de inicio de sesión.
 function randomString(n = 32) {
   return b64url(crypto.getRandomValues(new Uint8Array(n)));
 }
 
+// Lee los datos del token para la interfaz; API Gateway valida su autenticidad.
 function decodeJwt(token) {
   const part = token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
   const json = decodeURIComponent(atob(part).split("").map(
@@ -20,6 +23,7 @@ function decodeJwt(token) {
   return JSON.parse(json);
 }
 
+// Guarda los datos PKCE y redirige a Cognito para iniciar sesión.
 export async function login(returnTo = window.location.pathname + window.location.hash) {
   const verifier = randomString(48);
   const challenge = b64url(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier)));
@@ -32,6 +36,7 @@ export async function login(returnTo = window.location.pathname + window.locatio
   window.location.assign(`${CONFIG.cognitoDomain}/oauth2/authorize?${params}`);
 }
 
+// Comprueba el retorno de Cognito e intercambia el código por tokens de sesión.
 export async function handleCallback() {
   const params = new URLSearchParams(window.location.search);
   const saved = JSON.parse(sessionStorage.getItem(PKCE) || "null");
@@ -53,6 +58,7 @@ export async function handleCallback() {
   return saved.returnTo || "/";
 }
 
+// Guarda los tokens y su vencimiento en la sesión de esta pestaña.
 function store(t, previous = {}) {
   sessionStorage.setItem(TOKENS, JSON.stringify({
     idToken: t.id_token,
@@ -61,11 +67,13 @@ function store(t, previous = {}) {
   }));
 }
 
+// Recupera los tokens guardados o devuelve null si no hay sesión.
 function current() {
   return JSON.parse(sessionStorage.getItem(TOKENS) || "null");
 }
 
 // El autorizador Cognito de API Gateway (sin scopes OAuth) valida el ID token.
+// Entrega un ID token vigente y lo renueva si ya está por vencer.
 export async function getIdToken() {
   const t = current();
   if (!t) return null;
@@ -82,6 +90,7 @@ export async function getIdToken() {
   return current().idToken;
 }
 
+// Extrae el correo y los grupos del usuario para mostrarlos en la página.
 export function user() {
   const t = current();
   if (!t) return null;
@@ -90,11 +99,13 @@ export function user() {
 }
 
 // Solo decide qué mostrar; la API vuelve a verificar el grupo admin.
+// Indica si la interfaz debe mostrar las opciones del grupo admin.
 export function isAdmin() {
   const u = user();
   return !!u && u.groups.includes("admin");
 }
 
+// Borra la sesión local, intenta revocar el refresh token y sale de Cognito.
 export async function logout() {
   const t = current();
   sessionStorage.removeItem(TOKENS);
